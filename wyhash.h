@@ -201,13 +201,75 @@ static inline unsigned long long pow_mod(unsigned long long a, unsigned long lon
     }
     return r;
 }
-unsigned sprp(unsigned long long n, unsigned long long a) {
-    unsigned long long d=n-1;
+static inline unsigned char _wy_ctz64(unsigned long long d) {
+#if defined(__GNUC__) || defined(__INTEL_COMPILER) || defined(__clang__)
+    return d ? (unsigned char)__builtin_ctzll(d) : 0;
+#else
     unsigned char s=0;
+    if (!d) return 0;
     while (!(d & 0xff)) { d>>=8; s+=8; }
     if (!(d & 0xf)) { d>>=4; s+=4; }
     if (!(d & 0x3)) { d>>=2; s+=2; }
     if (!(d & 0x1)) { d>>=1; s+=1; }
+    return s;
+#endif
+}
+#if defined(__SIZEOF_INT128__)
+static inline unsigned long long _wy_mont_inv(unsigned long long n) {
+    unsigned long long inv = n;
+    inv *= 2ULL - n * inv;
+    inv *= 2ULL - n * inv;
+    inv *= 2ULL - n * inv;
+    inv *= 2ULL - n * inv;
+    inv *= 2ULL - n * inv;
+    return inv;
+}
+static inline unsigned long long _wy_mont_mul(unsigned long long a, unsigned long long b, unsigned long long n, unsigned long long inv) {
+    __uint128_t p = (__uint128_t)a * b;
+    unsigned long long lo = (unsigned long long)p, hi = (unsigned long long)(p >> 64);
+    unsigned long long q = lo * inv;
+    unsigned long long h = (unsigned long long)(((__uint128_t)q * n) >> 64);
+    return hi >= h ? hi - h : n - (h - hi);
+}
+static inline unsigned long long _wy_mont_r2(unsigned long long r1, unsigned long long n, unsigned long long inv) {
+    unsigned long long x = r1;
+    for (unsigned i = 0; i < 4; i++) x = x >= n - x ? x - (n - x) : x + x;
+    x = _wy_mont_mul(x, x, n, inv);
+    x = _wy_mont_mul(x, x, n, inv);
+    x = _wy_mont_mul(x, x, n, inv);
+    return _wy_mont_mul(x, x, n, inv);
+}
+static inline unsigned _wy_sprp_mont(unsigned long long n, unsigned long long a, unsigned long long d, unsigned char s, unsigned long long inv, unsigned long long r1, unsigned long long r2) {
+    unsigned long long base = _wy_mont_mul(a, r2, n, inv);
+    unsigned long long b = r1;
+    unsigned long long e = d;
+    while (e) {
+        if (e & 1) b = _wy_mont_mul(b, base, n, inv);
+        e >>= 1;
+        if (e) base = _wy_mont_mul(base, base, n, inv);
+    }
+    unsigned long long nm1 = n - r1;
+    if (b == r1 || b == nm1) return 1;
+    for (unsigned char r = 1; r < s; r++) {
+        b = _wy_mont_mul(b, b, n, inv);
+        if (b == nm1) return 1;
+        if (b == r1 || b == 0) return 0;
+    }
+    return 0;
+}
+#endif
+unsigned sprp(unsigned long long n, unsigned long long a) {
+    unsigned long long d=n-1;
+    unsigned char s=_wy_ctz64(d);
+    d>>=s;
+#if defined(__SIZEOF_INT128__)
+    if (n > 2 && (n & 1)) {
+        unsigned long long inv = _wy_mont_inv(n);
+        unsigned long long r1 = (0ULL - n) % n;
+        unsigned long long r2 = _wy_mont_r2(r1, n, inv);
+        return _wy_sprp_mont(n, a, d, s, inv, r1, r2);
+    }
+#endif
     unsigned long long b=pow_mod(a,d,n);
     if ((b==1) || (b==(n-1))) return 1;
     unsigned char r;
@@ -221,6 +283,23 @@ unsigned sprp(unsigned long long n, unsigned long long a) {
 unsigned is_prime(unsigned long long n) {
     if (n<2||!(n&1)) return 0;
     if (n<4) return 1;
+    if (n<=37) return (n==5||n==7||n==11||n==13||n==17||n==19||n==23||n==29||n==31||n==37);
+    if (n%3==0||n%5==0||n%7==0||n%11==0||n%13==0||n%17==0||n%19==0||n%23==0||n%29==0||n%31==0||n%37==0) return 0;
+#if defined(__SIZEOF_INT128__)
+    unsigned long long d = n - 1;
+    unsigned char s = _wy_ctz64(d);
+    d >>= s;
+    unsigned long long inv = _wy_mont_inv(n);
+    unsigned long long r1 = (0ULL - n) % n;
+    unsigned long long r2 = _wy_mont_r2(r1, n, inv);
+    if (!_wy_sprp_mont(n, 2, d, s, inv, r1, r2)) return 0;
+    if (n < 2047) return 1;
+    static const unsigned char bases[11] = {3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+    for (unsigned i = 0; i < 11; i++) {
+        if (!_wy_sprp_mont(n, bases[i], d, s, inv, r1, r2)) return 0;
+    }
+    return 1;
+#else
     if (!sprp(n,2)) return 0;
     if (n<2047) return 1;
     if (!sprp(n,3)) return 0;
@@ -235,16 +314,19 @@ unsigned is_prime(unsigned long long n) {
     if (!sprp(n,31)) return 0;
     if (!sprp(n,37)) return 0;
     return 1;
+#endif
 }
 //make your own secret
 static inline void make_secret(uint64_t seed, uint64_t *secret){
-  uint8_t c[] = {15, 23, 27, 29, 30, 39, 43, 45, 46, 51, 53, 54, 57, 58, 60, 71, 75, 77, 78, 83, 85, 86, 89, 90, 92, 99, 101, 102, 105, 106, 108, 113, 114, 116, 120, 135, 139, 141, 142, 147, 149, 150, 153, 154, 156, 163, 165, 166, 169, 170, 172, 177, 178, 180, 184, 195, 197, 198, 201, 202, 204, 209, 210, 212, 216, 225, 226, 228, 232, 240 };
+  static const uint8_t c[] = {15, 23, 27, 29, 30, 39, 43, 45, 46, 51, 53, 54, 57, 58, 60, 71, 75, 77, 78, 83, 85, 86, 89, 90, 92, 99, 101, 102, 105, 106, 108, 113, 114, 116, 120, 135, 139, 141, 142, 147, 149, 150, 153, 154, 156, 163, 165, 166, 169, 170, 172, 177, 178, 180, 184, 195, 197, 198, 201, 202, 204, 209, 210, 212, 216, 225, 226, 228, 232, 240 };
   for(size_t i=0;i<4;i++){
     uint8_t ok;
     do{
-      ok=1; secret[i]=0;
-      for(size_t j=0;j<64;j+=8) secret[i]|=((uint64_t)c[wyrand(&seed)%sizeof(c)])<<j;
-      if(secret[i]%2==0){ ok=0; continue; }      
+      ok=1;
+      uint8_t b0=c[wyrand(&seed)%sizeof(c)];
+      if((b0&1)==0){ seed+=7*0x2d358dccaa6c78a5ull; ok=0; continue; }
+      secret[i]=(uint64_t)b0;
+      for(size_t j=8;j<64;j+=8) secret[i]|=((uint64_t)c[wyrand(&seed)%sizeof(c)])<<j;
       for(size_t j=0;j<i;j++) {
 #if defined(__GNUC__) || defined(__INTEL_COMPILER) || defined(__clang__)
         if(__builtin_popcountll(secret[j]^secret[i])!=32){ ok=0; break; }
